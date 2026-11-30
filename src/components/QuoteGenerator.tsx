@@ -51,6 +51,7 @@ import { getAuthHeaders, getCurrentUser } from '../utils/authUtils';
 import { reportClientError } from '../utils/reportClientError';
 import { useAuth } from '../hooks/useAuth';
 import CustomDatePicker from './CustomDatePicker';
+import { dayAfterIso } from '../utils/isoDate';
 import OnlyOfficeEditor from './OnlyOfficeEditor';
 import { calculateDiscount, isDiscountAboveMax, normalizeDiscountPercent, sanitizeDiscountInput } from '../utils/discount';
 import { DiscountLimitNotes } from './DiscountInputField';
@@ -10986,6 +10987,7 @@ ${diagnostic.recommendations.map(rec => `• ${rec}`).join('\n')}
               <CustomDatePicker
                 required
                 value={configuration?.startDate || ''}
+                minDate={dayAfterIso(clientInfo.effectiveDate)}
                 onChange={(newStartDate) => {
                   console.log('📅 Project Start Date changed:', newStartDate);
                   const notAfterEffective = clientInfo.effectiveDate ? newStartDate <= clientInfo.effectiveDate : false;
