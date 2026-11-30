@@ -4,7 +4,7 @@ import { BACKEND_URL } from '../config/api';
 import { authAwareError, getAuthHeaders, hasUsableAuthToken } from '../utils/authUtils';
 import { SUPPRESS_PII } from '../analytics/privacy';
 import {
-  applyDatesToTemplateData, changedDatesNotInFile, keepPrintedDateKeys, mergeEditedValues, printedTemplateValues,
+  applyDatesToTemplateData, changedDatesNotInFile, dropShortExpiryKeys, keepPrintedDateKeys, mergeEditedValues, printedTemplateValues,
   type ContractDates,
 } from '../utils/contractDateValues';
 import { planTextReplacements, replaceTextInDocx, swapText, type TextReplacement } from '../utils/docxTextSwap';
@@ -107,6 +107,28 @@ function confirmDatesNotInFile(labels: string[]): boolean {
   );
 }
 
+function confirmSharedDateIsEffective(sharedText: string): boolean {
+  return window.confirm(
+    `"${sharedText}" was both the Effective Date and the Quote Expiry Date in this agreement. ` +
+    'It will be changed as the Effective Date; the Quote Expiry Date is updated where the file says "valid till …". ' +
+    'Please check the updated file afterwards. Continue?'
+  );
+}
+
+// Agreements saved before template tags were recorded can't tell which dates are printed, so they get one guess, confirmed by the user
+function planDateSwap(context: EditContext, current: Record<string, string>, newDates: ContractDates) {
+  const plan = (values: Record<string, string>) =>
+    planTextReplacements(values, applyDatesToTemplateData(values, newDates, context.dates));
+  const printed = keepPrintedDateKeys(current, context.templateTags);
+  const strict = plan(printed);
+  if (strict.ok || Array.isArray(context.templateTags)) return { printed, plan: strict };
+  const guessed = dropShortExpiryKeys(printed);
+  const fallback = plan(guessed);
+  if (!fallback.ok) return { printed, plan: strict };
+  if (!confirmSharedDateIsEffective(strict.sharedText)) return null;
+  return { printed: guessed, plan: fallback };
+}
+
 // Swaps dates inside the saved agreement instead of rebuilding from the template, which drops exhibits and redlines
 async function swapDatesInSavedFile(
   context: EditContext,
@@ -116,8 +138,9 @@ async function swapDatesInSavedFile(
   setProgress('Loading saved agreement…');
   const savedDocx = await loadSavedDocx(context.docxDocumentId as string);
   const current = printedTemplateValues(context.templateData as Record<string, string>, context.dateHistory);
-  const printed = keepPrintedDateKeys(current, context.templateTags);
-  const plan = planTextReplacements(printed, applyDatesToTemplateData(printed, newDates, context.dates));
+  const swap = planDateSwap(context, current, newDates);
+  if (!swap) return null;
+  const { printed, plan } = swap;
   if (!plan.ok) {
     throw new Error(`The text "${plan.sharedText}" is used for more than one date in this agreement, so it cannot be changed safely. Dates not updated.`);
   }

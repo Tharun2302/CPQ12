@@ -69,6 +69,13 @@ export function keepPrintedDateKeys(
   return out;
 }
 
+// No template prints the short expiry names (expiry shows as "valid till <long date>"), so they are the first guess to drop
+export function dropShortExpiryKeys(values: Record<string, string>): Record<string, string> {
+  const out = { ...values };
+  for (const key of EXPIRY_SHORT_KEYS) delete out[key];
+  return out;
+}
+
 // Dropped values take the new dates; printed ones keep what the file now shows
 export function mergeEditedValues(
   current: Record<string, string>,

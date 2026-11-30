@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  applyDatesToTemplateData, changedDatesNotInFile, keepPrintedDateKeys, mergeEditedValues, printedTemplateValues,
+  applyDatesToTemplateData, changedDatesNotInFile, dropShortExpiryKeys, keepPrintedDateKeys, mergeEditedValues, printedTemplateValues,
   EFFECTIVE_DATE_KEYS, START_DATE_KEYS, END_DATE_KEYS, EXPIRY_SHORT_KEYS, EXPIRY_LONG_KEYS, VALIDITY_LINE_KEY,
 } from '../../src/utils/contractDateValues';
 import { planTextReplacements } from '../../src/utils/docxTextSwap';
@@ -172,6 +172,38 @@ describe('keepPrintedDateKeys', () => {
     const kept = keepPrintedDateKeys(generated, []);
     expect(kept[VALIDITY_LINE_KEY]).toBe(generated[VALIDITY_LINE_KEY]);
     expect(kept['{{company_name}}']).toBe('Acme');
+  });
+});
+
+describe('dropShortExpiryKeys', () => {
+  // The reported agreement: no template tags saved, effective and expiry both 12/26/2026
+  const sameText = { ...generated };
+  for (const key of [...EFFECTIVE_DATE_KEYS, ...EXPIRY_SHORT_KEYS]) sameText[key] = '12/26/2026';
+  sameText['{{quote_expiry_date_long}}'] = '26th of December, 2026';
+  sameText[VALIDITY_LINE_KEY] = 'This quote is valid till 26th of December, 2026';
+  const sameDates = { projectStartDate: '2026-12-01', effectiveDate: '2026-12-26', quoteExpiryDate: '2026-12-26' };
+  const planFor = (values: Record<string, string>, newDates: typeof sameDates) =>
+    planTextReplacements(values, applyDatesToTemplateData(values, newDates, sameDates));
+
+  it('lets only the effective date move once the short expiry names are set aside', () => {
+    const newDates = { ...sameDates, effectiveDate: '2026-12-24' };
+    expect(planFor(sameText, newDates)).toEqual({ ok: false, sharedText: '12/26/2026' });
+    const plan = planFor(dropShortExpiryKeys(sameText), newDates);
+    expect(plan.ok && plan.replacements).toEqual([{ from: '12/26/2026', to: '12/24/2026' }]);
+  });
+
+  it('lets both dates move apart at once', () => {
+    const plan = planFor(dropShortExpiryKeys(sameText), { ...sameDates, effectiveDate: '2026-12-24', quoteExpiryDate: '2027-01-05' });
+    expect(plan.ok && plan.replacements).toEqual([
+      { from: '12/26/2026', to: '12/24/2026' },
+      { from: '26th of December, 2026', to: '5th of January, 2027' },
+    ]);
+  });
+
+  it('removes only the short expiry names', () => {
+    const kept = dropShortExpiryKeys(generated);
+    for (const key of EXPIRY_SHORT_KEYS) expect(kept).not.toHaveProperty(key);
+    expect(Object.keys(kept)).toHaveLength(Object.keys(generated).length - EXPIRY_SHORT_KEYS.length);
   });
 });
 
