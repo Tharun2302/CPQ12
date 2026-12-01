@@ -948,7 +948,6 @@ const ExhibitSelector: React.FC<ExhibitSelectorProps> = ({
       'google mydrive to google shared drive',
       'google mydrive to box',
       'google mydrive to dropbox',
-      'box to box',
       'google shared drive to egnyte',
       'box to google mydrive $ shared drive',
     ]);
