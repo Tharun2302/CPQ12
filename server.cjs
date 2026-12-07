@@ -21,6 +21,7 @@ const {
   checkStepUpdateAllowed
 } = require('./approval-step-guard.cjs');
 const technicalApproverGuard = require('./technical-approver-guard.cjs');
+const { createTechnicalOverdueAlertJob } = require('./technical-overdue-alert.cjs');
 const microsoftLogin = require('./microsoft-login.cjs');
 const jwtSecretCheck = require('./jwt-secret.cjs');
 const { verifyApprovalPortalToken, listApprovalWorkflowsForCaller, mayManageApprovalWorkflow, checkWorkflowUpdate, pendingNewWorkflowSteps } = require('./approval-workflow-access.cjs');
@@ -3363,6 +3364,9 @@ async function hasDocumentAdminAccess(user) {
   return DOCUMENT_ADMINS.hasAccess(db, user);
 }
 
+// The one person emailed when a deal waits at Technical over 24 weekday hours; set on Admin Settings only.
+const TECH_OVERDUE_ALERT_RECIPIENTS = createAdminEmailList({ settingsId: 'technical_overdue_alert_recipients', maxSize: 1 });
+
 // Grants are rare; this only blunts scripted abuse of an admin token. One limiter per list, keyed by
 // login session (else IP), and refused or invalid requests don't use up the allowance.
 function createAdminListWriteLimiter(listName) {
@@ -3382,6 +3386,7 @@ function createAdminListWriteLimiter(listName) {
 }
 const exhibitAdminsLimiter = createAdminListWriteLimiter('exhibit_admins');
 const documentAdminsLimiter = createAdminListWriteLimiter('document_admins');
+const techOverdueAlertLimiter = createAdminListWriteLimiter('technical_overdue_alert_recipients');
 
 // Reads are cheap but each one checks admin status; looser than the write limiter.
 const adminListReadLimiter = rateLimit({
@@ -3394,6 +3399,7 @@ const adminListReadLimiter = rateLimit({
 
 const EXHIBIT_ADMINS_FORBIDDEN = 'Only approval admins can manage exhibit admins';
 const DOCUMENT_ADMINS_FORBIDDEN = 'Only approval admins can manage document admins';
+const TECH_OVERDUE_ALERT_FORBIDDEN = 'Only approval admins can change the Technical 24-hour alert';
 
 async function sendAdminListSnapshot(res, list) {
   res.set('Cache-Control', 'no-store');
@@ -3487,6 +3493,41 @@ app.delete('/api/settings/document-admins/:email', documentAdminsLimiter, async 
     sendAdminListResult(res, DOCUMENT_ADMINS, result, 'remove', authUser);
   } catch (e) {
     sendAdminListError(res, DOCUMENT_ADMINS, e);
+  }
+});
+
+app.get('/api/settings/technical-overdue-alert', adminListReadLimiter, async (req, res) => {
+  try {
+    if (!db) return res.status(503).json({ success: false, error: 'Database not available' });
+    const authUser = await getApprovalAdminUser(req, res, TECH_OVERDUE_ALERT_FORBIDDEN);
+    if (!authUser) return;
+    await sendAdminListSnapshot(res, TECH_OVERDUE_ALERT_RECIPIENTS);
+  } catch (e) {
+    sendAdminListError(res, TECH_OVERDUE_ALERT_RECIPIENTS, e);
+  }
+});
+
+app.post('/api/settings/technical-overdue-alert', techOverdueAlertLimiter, async (req, res) => {
+  try {
+    if (!db) return res.status(503).json({ success: false, error: 'Database not available' });
+    const authUser = await getApprovalAdminUser(req, res, TECH_OVERDUE_ALERT_FORBIDDEN);
+    if (!authUser) return;
+    const result = await TECH_OVERDUE_ALERT_RECIPIENTS.add(db, req.body?.email, authUser.email);
+    sendAdminListResult(res, TECH_OVERDUE_ALERT_RECIPIENTS, result, 'add', authUser);
+  } catch (e) {
+    sendAdminListError(res, TECH_OVERDUE_ALERT_RECIPIENTS, e);
+  }
+});
+
+app.delete('/api/settings/technical-overdue-alert/:email', techOverdueAlertLimiter, async (req, res) => {
+  try {
+    if (!db) return res.status(503).json({ success: false, error: 'Database not available' });
+    const authUser = await getApprovalAdminUser(req, res, TECH_OVERDUE_ALERT_FORBIDDEN);
+    if (!authUser) return;
+    const result = await TECH_OVERDUE_ALERT_RECIPIENTS.remove(db, req.params.email, authUser.email);
+    sendAdminListResult(res, TECH_OVERDUE_ALERT_RECIPIENTS, result, 'remove', authUser);
+  } catch (e) {
+    sendAdminListError(res, TECH_OVERDUE_ALERT_RECIPIENTS, e);
   }
 });
 
@@ -13335,11 +13376,22 @@ async function runAutoReminderJob() {
   }
 }
 
+const TECH_OVERDUE_ALERT_INTERVAL_MS = 60 * 60 * 1000;
+const runTechnicalOverdueAlertJob = createTechnicalOverdueAlertJob({
+  getDb: () => db,
+  getRecipient: async (database) => (await TECH_OVERDUE_ALERT_RECIPIENTS.dbEmails(database))[0] || null,
+  sendEmail,
+  logger,
+  env: process.env,
+});
+
 // Delay first run by 2 minutes after server start (let DB warm up), then run hourly
 setTimeout(() => {
   runEsignExpiryReminderJob();
   setInterval(runEsignExpiryReminderJob, ESIGN_EXPIRY_REMINDER_INTERVAL_MS);
   runAutoReminderJob();
   setInterval(runAutoReminderJob, AUTO_REMINDER_INTERVAL_MS);
+  runTechnicalOverdueAlertJob();
+  setInterval(runTechnicalOverdueAlertJob, TECH_OVERDUE_ALERT_INTERVAL_MS);
   startZohoSignPoller();
 }, 2 * 60 * 1000);

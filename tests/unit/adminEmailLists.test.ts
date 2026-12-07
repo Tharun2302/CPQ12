@@ -165,6 +165,20 @@ describe('add', () => {
     expect(calls.some((c) => c.op === 'updateOne')).toBe(false);
   });
 
+  it('a one-person list without an env var (Technical 24-hour alert) takes one email and says how to change it', async () => {
+    const list = createAdminEmailList({
+      settingsId: 'exhibit_admins', maxSize: 1, env: { EXHIBIT_ADMIN_EMAILS: 'ignored@x.com' },
+    });
+    const { db } = fakeDb();
+    expect(await list.add(db, 'Lead@X.com', 'admin@x.com')).toMatchObject({ ok: true, changed: true });
+    expect(list.envEmails()).toEqual([]);
+    const second = await list.add(db, 'other@x.com', 'admin@x.com');
+    expect(second).toMatchObject({ ok: false, code: 'LIST_FULL', error: 'Only one email is allowed. Remove the current one first.' });
+    expect(await list.dbEmails(db)).toEqual(['lead@x.com']);
+    expect(await list.remove(db, 'lead@x.com', 'admin@x.com')).toMatchObject({ ok: true, changed: true });
+    expect(await list.add(db, 'other@x.com', 'admin@x.com')).toMatchObject({ ok: true, changed: true });
+  });
+
   it('puts the cap in the write filter so concurrent adds cannot overfill the list', async () => {
     const { db, calls } = fakeDb({ emails: ['a@x.com'] });
     await makeList({}, 2).add(db, 'b@x.com', 'admin@x.com');

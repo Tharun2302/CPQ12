@@ -16,9 +16,15 @@ function routeSource(method: string, routePath: string): string {
 }
 
 const ROUTES: Array<[string, string]> = [];
-for (const kind of ['exhibit-admins', 'document-admins']) {
+for (const kind of ['exhibit-admins', 'document-admins', 'technical-overdue-alert']) {
   ROUTES.push(['get', `/api/settings/${kind}`], ['post', `/api/settings/${kind}`], ['delete', `/api/settings/${kind}/:email`]);
 }
+
+const WRITE_LIMITERS: Record<string, string> = {
+  'exhibit-admins': 'exhibitAdminsLimiter',
+  'document-admins': 'documentAdminsLimiter',
+  'technical-overdue-alert': 'techOverdueAlertLimiter',
+};
 
 describe.each(ROUTES)('%s %s', (method, routePath) => {
   const route = routeSource(method, routePath);
@@ -41,7 +47,7 @@ describe.each(ROUTES)('%s %s', (method, routePath) => {
   it('is rate limited, writes with the limiter of its own list', () => {
     const limiter = method === 'get'
       ? 'adminListReadLimiter'
-      : routePath.includes('exhibit') ? 'exhibitAdminsLimiter' : 'documentAdminsLimiter';
+      : WRITE_LIMITERS[routePath.split('/')[3]];
     expect(route).toMatch(new RegExp(`^app\\.${method}\\([^,]+,\\s*${limiter},`));
   });
 });
@@ -165,6 +171,25 @@ describe('admin-list route behaviour', () => {
     expect(removed.statusCode).toBe(200);
     expect(removed.body.data.emails).toEqual(['env@test.example']);
     expect(logs[1][1]).toMatchObject({ action: 'remove', target: 'new@test.example' });
+  });
+
+  it('Technical 24-hour alert: approval admins set exactly one person; others are refused', async () => {
+    const { call, writes, settings } = setup();
+    const refused = await call('post /api/settings/technical-overdue-alert', 'aaa.user.ccc', { body: { email: 'x@y.com' } });
+    expect(refused.statusCode).toBe(403);
+    expect(refused.body).toEqual({ success: false, error: 'Only approval admins can change the Technical 24-hour alert' });
+    expect(writes).toEqual([]);
+
+    const added = await call('post /api/settings/technical-overdue-alert', 'aaa.admin.ccc', { body: { email: 'Lead@Test.example' } });
+    expect(added.body).toMatchObject({ success: true, data: { emails: ['lead@test.example'], envEmails: [] } });
+    expect(settings.technical_overdue_alert_recipients.emails).toEqual(['lead@test.example']);
+
+    const second = await call('post /api/settings/technical-overdue-alert', 'aaa.admin.ccc', { body: { email: 'other@test.example' } });
+    expect(second.statusCode).toBe(400);
+    expect(second.body).toMatchObject({ code: 'LIST_FULL', error: 'Only one email is allowed. Remove the current one first.' });
+
+    const removed = await call('delete /api/settings/technical-overdue-alert/:email', 'aaa.admin.ccc', { params: { email: 'lead@test.example' } });
+    expect(removed.body.data.emails).toEqual([]);
   });
 
   it('an exhibit admin who is not an approval admin cannot manage the exhibit-admin list (403)', async () => {

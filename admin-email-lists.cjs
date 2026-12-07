@@ -47,11 +47,12 @@ function storedEmails(doc) {
  * Results of add/remove: { ok, httpStatus, data?, message?, code?, error?, changed?, email? }.
  */
 function createAdminEmailList({
-  settingsId, envVar, maxSize = DEFAULT_MAX_LIST_SIZE, env = process.env,
+  settingsId, envVar = null, maxSize = DEFAULT_MAX_LIST_SIZE, env = process.env,
 }) {
-  if (!settingsId || !envVar) throw new Error('settingsId and envVar are required');
+  if (!settingsId) throw new Error('settingsId is required');
 
-  const envEmails = () => parseEnvEmails(env[envVar]);
+  // A list without envVar is managed only on Admin Settings.
+  const envEmails = () => (envVar ? parseEnvEmails(env[envVar]) : []);
   const loadDoc = (db) => db.collection('settings').findOne({ _id: settingsId });
 
   async function dbEmails(db) {
@@ -88,7 +89,9 @@ function createAdminEmailList({
     ok: false,
     httpStatus: 400,
     code: 'LIST_FULL',
-    error: `The list can hold at most ${maxSize} emails`,
+    error: maxSize === 1
+      ? 'Only one email is allowed. Remove the current one first.'
+      : `The list can hold at most ${maxSize} emails`,
   });
   const done = async (db, email, changed, message) => ({
     ok: true, httpStatus: 200, changed, email, data: await snapshot(db), message,

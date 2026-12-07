@@ -182,6 +182,7 @@ async function applyStepUpdate(collection, workflow, stepNum, updates, now = new
 const LOCKED_WORKFLOW_FIELDS = [
   '_id', 'id', 'documentId', 'combination', 'creatorEmail', 'createdBy', 'createdAt', 'creatorVerified',
   'hasRedlineEdit', 'redlineEditedAt', 'redlineDocumentId', 'redlineForked', 'redlineEdits',
+  'technicalOverdueAlertSentAt',
 ];
 
 // Drops locked fields, including dotted paths into them and Mongo operator keys.

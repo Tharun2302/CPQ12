@@ -27,6 +27,11 @@ AZURE_TENANT_ID=
 # Set to false to turn the Technical sign-in check off without a code rollback (on by default).
 TECH_APPROVER_SIGNIN_REQUIRED=true
 
+# Technical 24-hour alert: the person who gets it is set on Admin Settings, not here.
+# It only runs with NODE_ENV=production and a real BASE_URL (not localhost).
+# IANA time zone that decides which days are Saturday/Sunday (not counted). Default Asia/Kolkata.
+TECH_OVERDUE_ALERT_TIMEZONE=Asia/Kolkata
+
 # ===========================================
 # DATABASE CONFIGURATION (Optional)
 # ===========================================

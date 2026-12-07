@@ -239,17 +239,20 @@ describe('AdminEmailListSettings', () => {
 });
 
 describe('AdminSettingsPage admin lists', () => {
-  it('shows the Exhibit and Document admin sections to approval admins', async () => {
+  it('shows the Exhibit, Document and Technical 24-hour alert sections to approval admins', async () => {
     stubFetch(() => respond(200, listBody([])));
     render(<AdminSettingsPage />);
 
     expect(screen.getByRole('heading', { name: 'Discount Policy' })).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Exhibit Admins' })).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Document Admins' })).toBeInTheDocument();
-    await waitFor(() => expect(screen.getAllByText('No one has been added yet.')).toHaveLength(2));
+    expect(screen.getByRole('heading', { name: 'Technical 24-Hour Alert' })).toBeInTheDocument();
+    expect(screen.getByText(/Only one person\. To change them, remove the current email first\./)).toBeInTheDocument();
+    await waitFor(() => expect(screen.getAllByText('No one has been added yet.')).toHaveLength(3));
     const urls = fetchMock.mock.calls.map(([url]) => String(url));
     expect(urls.some((u) => u.endsWith('/api/settings/exhibit-admins'))).toBe(true);
     expect(urls.some((u) => u.endsWith('/api/settings/document-admins'))).toBe(true);
+    expect(urls.some((u) => u.endsWith('/api/settings/technical-overdue-alert'))).toBe(true);
   });
 
   it('does not load the lists for non-admins', () => {
@@ -260,5 +263,6 @@ describe('AdminSettingsPage admin lists', () => {
     expect(screen.getByRole('alert').textContent).toContain('Access denied');
     expect(screen.queryByRole('heading', { name: 'Exhibit Admins' })).toBeNull();
     expect(fetchMock.mock.calls.some(([url]) => String(url).includes('-admins'))).toBe(false);
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('technical-overdue-alert'))).toBe(false);
   });
 });
