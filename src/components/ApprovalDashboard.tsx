@@ -34,11 +34,27 @@ import { SUPPRESS_PII } from '../analytics/privacy';
 import {
   computeApprovalTiming,
   decisionTimeMs,
-  stepNumberOf,
   stepTimingTooltip,
   timingForStep,
 } from '../utils/approvalTiming';
 import { StepTimeLabel, TotalTimeLabel } from './approval/ApprovalStepTime';
+import { saveAs } from 'file-saver';
+import {
+  approvalCsvFileName,
+  buildApprovalCsv,
+  inMonth,
+  inPendingStage,
+  monthLabel,
+  monthOptions,
+  PENDING_STAGE_LABELS,
+  pendingStageOf,
+  visibleStepNumbers,
+  type PendingStage,
+} from '../utils/approvalMonthExport';
+
+const PENDING_STAGES = Object.keys(PENDING_STAGE_LABELS) as PendingStage[];
+const FILTER_SELECT_CLASS =
+  'h-full min-h-[2.5rem] w-full sm:w-auto rounded-lg bg-white border border-gray-200 px-3 py-2.5 text-base leading-snug text-gray-900 sm:px-4';
 
 type ViewKey = 'dashboard' | 'pending' | 'approved' | 'rejected';
 
@@ -192,6 +208,9 @@ const ApprovalDashboard: React.FC = () => {
   const [query, setQuery] = useState('');
   // Filter the list to a single requester (the user who generated the agreement). '' = all.
   const [requesterFilter, setRequesterFilter] = useState('');
+  // 'YYYY-MM' of the created date; '' = all months
+  const [monthFilter, setMonthFilter] = useState('');
+  const [stageFilter, setStageFilter] = useState<PendingStage | ''>('');
   const [selectedWorkflow, setSelectedWorkflow] = useState<any | null>(null);
   const [editDatesDocId, setEditDatesDocId] = useState<string | null>(null);
   const [showPreviewModal, setShowPreviewModal] = useState(false);
@@ -219,9 +238,6 @@ const ApprovalDashboard: React.FC = () => {
   const [isStartingRedline, setIsStartingRedline] = useState<string | null>(null); // documentId being opened
   const [isFinalizingRedline, setIsFinalizingRedline] = useState(false);
   const [downloadingPdfId, setDownloadingPdfId] = useState<string | null>(null); // documentId being downloaded
-
-  // Date filter flag (currently unused, but referenced in the UI)
-  const dateFilterActive = false;
 
   const {
     workflows,
@@ -589,6 +605,7 @@ const ApprovalDashboard: React.FC = () => {
     sparkApproved,
     sparkRejected,
     sparkAll,
+    stageCounts,
   } = useMemo(() => {
     const safe = (workflows || []).filter(Boolean);
 
@@ -619,12 +636,20 @@ const ApprovalDashboard: React.FC = () => {
       return dateB - dateA; // Descending order (newest first)
     };
 
-    const pendingAll = safe.filter(isPending).filter(matchesQuery).sort(sortByCreatedAt);
-    const approvedAll = safe.filter(isApproved).filter(matchesQuery).sort(sortByCreatedAt);
-    const rejectedAll = safe.filter(isRejected).filter(matchesQuery).sort(sortByCreatedAt);
+    const inSelectedMonth = safe.filter((w) => inMonth(w, monthFilter));
+    // Counted before the stage filter, so every stage keeps its own number in the dropdown
+    const counts: Record<PendingStage, number> = { team: 0, technical: 0, legal: 0 };
+    for (const w of inSelectedMonth.filter(matchesQuery)) {
+      const stage = pendingStageOf(w);
+      if (stage) counts[stage] += 1;
+    }
+    const inView = inSelectedMonth.filter((w) => inPendingStage(w, stageFilter));
+    const pendingAll = inView.filter(isPending).filter(matchesQuery).sort(sortByCreatedAt);
+    const approvedAll = inView.filter(isApproved).filter(matchesQuery).sort(sortByCreatedAt);
+    const rejectedAll = inView.filter(isRejected).filter(matchesQuery).sort(sortByCreatedAt);
 
     // Dashboard list: show everything (pending + approved + rejected), sorted by createdAt (most recent first).
-    const allSorted = safe
+    const allSorted = inView
       .filter(matchesQuery)
       .sort(sortByCreatedAt);
 
@@ -667,8 +692,18 @@ const ApprovalDashboard: React.FC = () => {
       sparkApproved: sparkA,
       sparkRejected: sparkR,
       sparkAll: sparkTot,
+      stageCounts: counts,
     };
-  }, [workflows, normalized]);
+  }, [workflows, normalized, monthFilter, stageFilter]);
+
+  const monthChoices = useMemo(() => {
+    const options = monthOptions((workflows || []).filter(Boolean));
+    // Keep the picked month listed after its last deal is deleted, so the dropdown never hides an active filter
+    if (monthFilter && !options.some((opt) => opt.value === monthFilter)) {
+      options.push({ value: monthFilter, label: monthLabel(monthFilter), count: 0 });
+    }
+    return options;
+  }, [workflows, monthFilter]);
 
   const list = useMemo(() => {
     switch (activeView) {
@@ -692,10 +727,28 @@ const ApprovalDashboard: React.FC = () => {
       const label = String(w?.creatorName || w?.creatorEmail || '').trim();
       if (!map.has(key)) map.set(key, label || key);
     }
+    // Keep the picked requester listed when the month or tab has none of their deals, so the dropdown never hides an active filter
+    if (requesterFilter && !map.has(requesterFilter)) {
+      const owner = (workflows || []).find(
+        (w: any) => String(w?.creatorEmail || w?.creatorName || '').trim().toLowerCase() === requesterFilter,
+      );
+      map.set(requesterFilter, String(owner?.creatorName || owner?.creatorEmail || requesterFilter).trim());
+    }
     return Array.from(map.entries())
       .map(([value, label]) => ({ value, label }))
       .sort((a, b) => a.label.localeCompare(b.label));
-  }, [list]);
+  }, [list, requesterFilter, workflows]);
+
+  // Approved and rejected deals are never waiting at a stage, so a stage filter there would only empty the list
+  useEffect(() => {
+    if (activeView === 'approved' || activeView === 'rejected') setStageFilter('');
+  }, [activeView]);
+
+  const pickStage = (value: string) => {
+    const stage = PENDING_STAGES.includes(value as PendingStage) ? (value as PendingStage) : '';
+    setStageFilter(stage);
+    if (stage) setActiveView('pending');
+  };
 
   const filteredList = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -720,6 +773,11 @@ const ApprovalDashboard: React.FC = () => {
       return true;
     });
   }, [list, query, requesterFilter]);
+
+  const downloadMonthCsv = () => {
+    const csv = buildApprovalCsv(filteredList, Date.now());
+    saveAs(new Blob([csv], { type: 'text/csv;charset=utf-8' }), approvalCsvFileName(monthFilter, stageFilter));
+  };
 
   // Use the existing "View Details" behavior by navigating to the modal in other dashboards.
   const revokeObjectUrlIfAny = () => {
@@ -903,11 +961,11 @@ const ApprovalDashboard: React.FC = () => {
                 </div>
               )}
               <div
-                className={`grid min-w-0 w-full max-w-full grid-cols-1 gap-3 lg:grid-cols-[minmax(0,1fr)_minmax(0,14rem)_auto] lg:items-stretch lg:gap-4 ${
+                className={`flex min-w-0 w-full max-w-full flex-wrap items-stretch gap-3 ${
                   activeView === 'dashboard' ? '' : 'lg:flex-1 lg:min-w-0'
                 }`}
               >
-                <div className="flex min-h-[2.5rem] min-w-0 w-full lg:min-h-0">
+                <div className="flex min-h-[2.5rem] min-w-[16rem] flex-1 basis-[20rem]">
                   <div className="flex h-full min-h-[2.5rem] min-w-0 w-full items-center gap-2.5 rounded-lg bg-white border border-gray-200 px-3 py-2.5 sm:px-4 lg:min-h-0">
                     <Search className="h-5 w-5 shrink-0 text-gray-400" aria-hidden />
                     <input
@@ -918,12 +976,12 @@ const ApprovalDashboard: React.FC = () => {
                     />
                   </div>
                 </div>
-                <div className="flex min-h-[2.5rem] min-w-0 w-full lg:min-h-0">
+                <div className="flex min-h-[2.5rem] w-full sm:w-auto">
                   <select
                     value={requesterFilter}
                     onChange={(e) => setRequesterFilter(e.target.value)}
                     title="Filter by who generated the agreement"
-                    className="h-full min-h-[2.5rem] min-w-0 w-full rounded-lg bg-white border border-gray-200 px-3 py-2.5 text-base leading-snug text-gray-900 sm:px-4 lg:min-h-0"
+                    className={FILTER_SELECT_CLASS}
                   >
                     <option value="">All requesters</option>
                     {requesterOptions.map((opt) => (
@@ -933,13 +991,55 @@ const ApprovalDashboard: React.FC = () => {
                     ))}
                   </select>
                 </div>
-                <div className="flex h-full min-h-0 shrink-0 items-center justify-center text-sm text-gray-600 sm:text-base whitespace-nowrap lg:justify-self-end">
+                <div className="flex min-h-[2.5rem] w-full sm:w-auto">
+                  <select
+                    value={monthFilter}
+                    onChange={(e) => setMonthFilter(e.target.value)}
+                    title="Show deals created in this month"
+                    aria-label="Filter by month created"
+                    className={FILTER_SELECT_CLASS}
+                  >
+                    <option value="">All months</option>
+                    {monthChoices.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label} ({opt.count})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="flex min-h-[2.5rem] w-full sm:w-auto">
+                  <select
+                    value={stageFilter}
+                    onChange={(e) => pickStage(e.target.value)}
+                    title="Show only pending deals waiting at this approval stage"
+                    aria-label="Filter pending deals by approval stage"
+                    className={FILTER_SELECT_CLASS}
+                  >
+                    <option value="">All stages</option>
+                    {PENDING_STAGES.map((stage) => (
+                      <option key={stage} value={stage}>
+                        Pending at {PENDING_STAGE_LABELS[stage]} ({stageCounts[stage]})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <button
+                  type="button"
+                  onClick={downloadMonthCsv}
+                  disabled={isInitialLoading || filteredList.length === 0}
+                  title="Download the deals shown below with the time each approval step took"
+                  className="inline-flex min-h-[2.5rem] items-center justify-center gap-2 rounded-lg border border-gray-200 bg-white px-3 py-2.5 text-base font-medium text-gray-800 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap"
+                >
+                  <Download className="h-4 w-4 shrink-0" aria-hidden />
+                  Download
+                </button>
+                <div className="ml-auto flex shrink-0 items-center justify-center text-sm text-gray-600 sm:text-base whitespace-nowrap">
                   {isInitialLoading ? (
                     'Loading…'
                   ) : (
                     <>
                       Showing <span className="text-gray-900 font-semibold tabular-nums mx-0.5">{filteredList.length}</span>
-                      {(dateFilterActive || query.trim() || requesterFilter) && list.length !== filteredList.length && (
+                      {(query.trim() || requesterFilter) && list.length !== filteredList.length && (
                         <span className="text-gray-500"> of {list.length}</span>
                       )}
                       {' '}items
@@ -1262,12 +1362,7 @@ const ApprovalDashboard: React.FC = () => {
                         ? workflow.workflowSteps.filter((s: any) => s?.role !== 'Deal Desk').length
                         : 0;
                       const totalDisplayed = Math.max(storedNonDealDesk, steps.length);
-                      const timing = computeApprovalTiming(
-                        workflow,
-                        steps
-                          .map((item: (typeof steps)[number]) => stepNumberOf(item.step))
-                          .filter((num: number | null): num is number => num !== null),
-                      );
+                      const timing = computeApprovalTiming(workflow, visibleStepNumbers(workflow));
 
                       return (
                         <div className="mt-2.5 min-w-0 max-w-full overflow-x-auto rounded-lg bg-gray-50/80 border border-gray-200 px-3 py-2">
@@ -1350,23 +1445,19 @@ const ApprovalDashboard: React.FC = () => {
 
               {!isInitialLoading && filteredList.length === 0 && (
                 <div className="col-span-full rounded-2xl bg-white border border-gray-200 p-8 text-center text-base text-gray-600">
-                  {dateFilterActive && list.length > 0 ? (
+                  No items found. Try clearing filters or searching with a different keyword.
+                  {monthFilter && (
                     <>
-                      No approvals in this date range. Adjust the dates or{' '}
+                      {' '}Only deals created in {monthLabel(monthFilter)} are shown:{' '}
                       <button
                         type="button"
-                        onClick={() => {
-                          setFilterDateFrom('');
-                          setFilterDateTo('');
-                        }}
+                        onClick={() => setMonthFilter('')}
                         className="font-semibold text-teal-700 hover:text-teal-800 underline underline-offset-2"
                       >
-                        clear the date filter
+                        show all months
                       </button>
                       .
                     </>
-                  ) : (
-                    <>No items found. Try clearing filters or searching with a different keyword.</>
                   )}
                 </div>
               )}
