@@ -1,8 +1,10 @@
 import { useState } from 'react';
 import { Upload } from 'lucide-react';
 import { documentServiceMongoDB } from '../services/documentServiceMongoDB';
+import { templateService } from '../utils/templateService';
 import {
   buildUploadedDocumentPayload,
+  isDocxFile,
   validateUploadDocument,
   type UploadDocumentErrors,
   type UploadDocumentForm,
@@ -13,6 +15,7 @@ interface UploadDocumentDialogProps {
   onSave: (payload: ReturnType<typeof buildUploadedDocumentPayload>) => Promise<void>;
   toBase64: (blob: Blob) => Promise<string>;
   toDocx?: (file: File) => Promise<string | null>;
+  toPdf?: (file: File) => Promise<Blob>;
 }
 
 const EMPTY_FORM: UploadDocumentForm = { company: '', clientName: '', clientEmail: '', totalCost: '' };
@@ -21,8 +24,15 @@ const inputClass =
   'w-full rounded-lg border border-gray-300 px-3 py-2 text-sm text-gray-800 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500';
 
 const convertWithServer = (file: File) => documentServiceMongoDB.convertPdfToDocx(file);
+const convertWordWithServer = (file: File) => templateService.convertDocxToPdf(file);
 
-function UploadDocumentDialog({ onCancel, onSave, toBase64, toDocx = convertWithServer }: UploadDocumentDialogProps) {
+function UploadDocumentDialog({
+  onCancel,
+  onSave,
+  toBase64,
+  toDocx = convertWithServer,
+  toPdf = convertWordWithServer,
+}: UploadDocumentDialogProps) {
   const [form, setForm] = useState<UploadDocumentForm>(EMPTY_FORM);
   const [file, setFile] = useState<File | null>(null);
   const [errors, setErrors] = useState<UploadDocumentErrors>({});
@@ -41,6 +51,21 @@ function UploadDocumentDialog({ onCancel, onSave, toBase64, toDocx = convertWith
     setSaving(true);
     setSaveError(null);
     try {
+      if (isDocxFile(file)) {
+        // The Word file is kept as the editable copy; the PDF is what the Documents page previews and sends
+        let pdf: Blob;
+        try {
+          pdf = await toPdf(file);
+        } catch {
+          setSaveError('Could not make a PDF from this Word file. Check that it opens in Word, then try again.');
+          setSaving(false);
+          return;
+        }
+        const [pdfData, wordData] = await Promise.all([toBase64(pdf), toBase64(file)]);
+        await onSave(buildUploadedDocumentPayload(form, file, pdfData, wordData, pdf.size));
+        return;
+      }
+
       const fileData = await toBase64(file);
       let docxData: string | null = null;
       try {
@@ -93,17 +118,17 @@ function UploadDocumentDialog({ onCancel, onSave, toBase64, toDocx = convertWith
           <div className="w-12 h-12 bg-blue-100 rounded-full flex items-center justify-center">
             <Upload className="w-6 h-6 text-blue-600" />
           </div>
-          <h2 id="upload-document-title" className="text-2xl font-bold text-gray-800">Upload PDF</h2>
+          <h2 id="upload-document-title" className="text-2xl font-bold text-gray-800">Upload document</h2>
         </div>
 
         <div>
           <label htmlFor="upload-doc-file" className="block text-sm font-medium text-gray-700 mb-1">
-            PDF file<span className="text-red-600"> *</span>
+            PDF or Word file<span className="text-red-600"> *</span>
           </label>
           <input
             id="upload-doc-file"
             type="file"
-            accept="application/pdf,.pdf"
+            accept="application/pdf,.pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,.docx"
             disabled={saving}
             onChange={(e) => setFile(e.target.files?.[0] ?? null)}
             className="block w-full text-sm text-gray-700 file:mr-3 file:rounded-lg file:border-0 file:bg-blue-50 file:px-3 file:py-2 file:text-sm file:font-medium file:text-blue-700"
@@ -135,7 +160,7 @@ function UploadDocumentDialog({ onCancel, onSave, toBase64, toDocx = convertWith
             {saving ? 'Uploading…' : 'Upload'}
           </button>
         </div>
-        {saving && <p className="text-xs text-gray-500 text-center">Making a Word copy for Redline. This can take a few seconds.</p>}
+        {saving && <p className="text-xs text-gray-500 text-center">Preparing the document for Redline. This can take a few seconds.</p>}
       </form>
     </div>
   );

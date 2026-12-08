@@ -1558,7 +1558,7 @@ ZENOP Pro Solutions Team`;
               className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors text-sm font-medium flex items-center justify-center gap-2 shadow-sm"
             >
               <Upload className="w-4 h-4" />
-              <span>Upload PDF</span>
+              <span>Upload</span>
             </button>
             <div className="flex flex-col gap-1">
               <label htmlFor="deal-doc-search" className="text-xs font-medium text-gray-600">

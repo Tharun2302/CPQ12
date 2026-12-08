@@ -25,8 +25,15 @@ describe('validateUploadDocument', () => {
     expect(validateUploadDocument(goodForm, null).file).toBeDefined();
   });
 
-  it('rejects non-PDF files', () => {
-    expect(validateUploadDocument(goodForm, { name: 'deal.docx', type: 'application/msword', size: 10 }).file).toMatch(/PDF/);
+  it('accepts a Word .docx file by type or by name', () => {
+    const docxType = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+    expect(validateUploadDocument(goodForm, { name: 'deal.docx', type: docxType, size: 10 })).toEqual({});
+    expect(validateUploadDocument(goodForm, { name: 'Deal.DOCX', type: '', size: 10 })).toEqual({});
+  });
+
+  it('rejects other files, including old .doc', () => {
+    expect(validateUploadDocument(goodForm, { name: 'deal.txt', type: 'text/plain', size: 10 }).file).toMatch(/PDF or Word/);
+    expect(validateUploadDocument(goodForm, { name: 'deal.doc', type: 'application/msword', size: 10 }).file).toMatch(/PDF or Word/);
   });
 
   it('rejects empty and oversized files', () => {
@@ -63,6 +70,18 @@ describe('buildUploadedDocumentPayload', () => {
       clientEmail: 'jo@acme.com',
       templateName: 'Uploaded PDF',
       metadata: { totalCost: 1234.5 },
+    });
+  });
+
+  it('keeps the Word file as the editable copy and names the PDF after it', () => {
+    const payload = buildUploadedDocumentPayload(goodForm, { name: 'Deal.docx', type: '', size: 900 }, 'PDF64', 'WORD64', 4096);
+    expect(payload).toMatchObject({
+      fileName: 'Deal.pdf',
+      fileData: 'PDF64',
+      fileSize: 4096,
+      docxFileData: 'WORD64',
+      docxFileName: 'Deal.docx',
+      templateName: 'Uploaded Word',
     });
   });
 

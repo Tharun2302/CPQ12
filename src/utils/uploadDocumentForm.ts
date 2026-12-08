@@ -1,7 +1,8 @@
-// The PDF and its Word copy are stored together in one 16 MB MongoDB document, so the PDF stays small
+// The PDF and its Word copy are stored together in one 16 MB MongoDB document, so the upload stays small
 export const MAX_UPLOAD_PDF_BYTES = 8 * 1024 * 1024;
 
 export const UPLOADED_PDF_TEMPLATE_NAME = 'Uploaded PDF';
+export const UPLOADED_WORD_TEMPLATE_NAME = 'Uploaded Word';
 
 export interface UploadDocumentForm {
   company: string;
@@ -18,16 +19,20 @@ export function isPdfFile(file: Pick<File, 'name' | 'type'>): boolean {
   return file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
 }
 
+export function isDocxFile(file: Pick<File, 'name' | 'type'>): boolean {
+  return file.type === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' || file.name.toLowerCase().endsWith('.docx');
+}
+
 export function validateUploadDocument(
   form: UploadDocumentForm,
   file: Pick<File, 'name' | 'type' | 'size'> | null
 ): UploadDocumentErrors {
   const errors: UploadDocumentErrors = {};
 
-  if (!file) errors.file = 'Choose a PDF file.';
-  else if (!isPdfFile(file)) errors.file = 'Only PDF files can be uploaded.';
+  if (!file) errors.file = 'Choose a PDF or Word (.docx) file.';
+  else if (!isPdfFile(file) && !isDocxFile(file)) errors.file = 'Only PDF or Word (.docx) files can be uploaded.';
   else if (file.size === 0) errors.file = 'This file is empty.';
-  else if (file.size > MAX_UPLOAD_PDF_BYTES) errors.file = `This PDF is larger than ${MAX_UPLOAD_PDF_BYTES / (1024 * 1024)} MB.`;
+  else if (file.size > MAX_UPLOAD_PDF_BYTES) errors.file = `This file is larger than ${MAX_UPLOAD_PDF_BYTES / (1024 * 1024)} MB.`;
 
   if (!form.company.trim()) errors.company = 'Company is required.';
   if (!form.clientName.trim()) errors.clientName = 'Contact name is required.';
@@ -45,23 +50,25 @@ export function validateUploadDocument(
 
 export function buildUploadedDocumentPayload(
   form: UploadDocumentForm,
-  file: Pick<File, 'name' | 'size'>,
+  file: Pick<File, 'name' | 'size' | 'type'>,
   fileData: string,
-  docxFileData: string | null = null
+  docxFileData: string | null = null,
+  pdfSize: number = file.size
 ) {
   const total = form.totalCost.trim();
+  const isWord = isDocxFile(file);
   const word = docxFileData
-    ? { docxFileData, docxFileName: file.name.replace(/\.pdf$/i, '') + '.docx' }
+    ? { docxFileData, docxFileName: isWord ? file.name : file.name.replace(/\.pdf$/i, '') + '.docx' }
     : {};
   return {
     ...word,
-    fileName: file.name,
+    fileName: isWord ? file.name.replace(/\.docx$/i, '') + '.pdf' : file.name,
     fileData,
-    fileSize: file.size,
+    fileSize: isWord ? pdfSize : file.size,
     company: form.company.trim(),
     clientName: form.clientName.trim(),
     clientEmail: form.clientEmail.trim(),
-    templateName: UPLOADED_PDF_TEMPLATE_NAME,
+    templateName: isWord ? UPLOADED_WORD_TEMPLATE_NAME : UPLOADED_PDF_TEMPLATE_NAME,
     generatedDate: new Date().toISOString(),
     metadata: total ? { totalCost: Number(total) } : {},
   };

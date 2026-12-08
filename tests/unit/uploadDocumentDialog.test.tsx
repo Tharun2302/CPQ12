@@ -12,7 +12,7 @@ function fillForm() {
 }
 
 function pickFile(file: File) {
-  fireEvent.change(screen.getByLabelText(/PDF file/), { target: { files: [file] } });
+  fireEvent.change(screen.getByLabelText(/PDF or Word file/), { target: { files: [file] } });
 }
 
 const pdf = new File(['%PDF-1.4'], 'deal.pdf', { type: 'application/pdf' });
@@ -64,13 +64,46 @@ describe('UploadDocumentDialog', () => {
     expect((screen.getByRole('button', { name: 'Upload' }) as HTMLButtonElement).disabled).toBe(false);
   });
 
+  it('turns a Word file into a PDF and saves both', async () => {
+    const onSave = vi.fn().mockResolvedValue(undefined);
+    const toPdf = vi.fn().mockResolvedValue(new Blob(['%PDF-1.4'], { type: 'application/pdf' }));
+    const toDocx = vi.fn();
+    const toBase64 = vi.fn().mockImplementation(async (b: Blob) => (b.type === 'application/pdf' ? 'PDF64' : 'WORD64'));
+    render(<UploadDocumentDialog onCancel={vi.fn()} onSave={onSave} toBase64={toBase64} toDocx={toDocx} toPdf={toPdf} />);
+    fillForm();
+    pickFile(new File(['PK'], 'deal.docx', { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Upload' }));
+
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+    expect(onSave.mock.calls[0][0]).toMatchObject({
+      fileName: 'deal.pdf',
+      fileData: 'PDF64',
+      docxFileData: 'WORD64',
+      docxFileName: 'deal.docx',
+      templateName: 'Uploaded Word',
+    });
+    expect(toDocx).not.toHaveBeenCalled();
+  });
+
+  it('does not save a Word file that cannot be made into a PDF', async () => {
+    const onSave = vi.fn().mockResolvedValue(undefined);
+    render(<UploadDocumentDialog onCancel={vi.fn()} onSave={onSave} toBase64={async () => 'B64'} toPdf={vi.fn().mockRejectedValue(new Error('bad'))} />);
+    fillForm();
+    pickFile(new File(['PK'], 'deal.docx'));
+    fireEvent.click(screen.getByRole('button', { name: 'Upload' }));
+
+    expect(await screen.findByText(/Could not make a PDF from this Word file/)).toBeTruthy();
+    expect(onSave).not.toHaveBeenCalled();
+    expect((screen.getByRole('button', { name: 'Upload' }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
   it('does not save and shows errors when nothing is filled in', () => {
     const onSave = vi.fn();
     render(<UploadDocumentDialog onCancel={vi.fn()} onSave={onSave} toBase64={async () => 'B64'} />);
     fireEvent.click(screen.getByRole('button', { name: 'Upload' }));
 
     expect(onSave).not.toHaveBeenCalled();
-    expect(screen.getByText('Choose a PDF file.')).toBeTruthy();
+    expect(screen.getByText('Choose a PDF or Word (.docx) file.')).toBeTruthy();
     expect(screen.getByText('Company is required.')).toBeTruthy();
   });
 
