@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  applyDatesToTemplateData, changedDatesNotInFile, dropShortExpiryKeys, keepPrintedDateKeys, mergeEditedValues, printedTemplateValues,
+  applyDatesToTemplateData, changedDatesNotInFile, datesPrintedAs, dropShortExpiryKeys, keepPrintedDateKeys, mergeEditedValues, printedTemplateValues,
   EFFECTIVE_DATE_KEYS, START_DATE_KEYS, END_DATE_KEYS, EXPIRY_SHORT_KEYS, EXPIRY_LONG_KEYS, VALIDITY_LINE_KEY,
 } from '../../src/utils/contractDateValues';
 import { planTextReplacements } from '../../src/utils/docxTextSwap';
@@ -204,6 +204,15 @@ describe('dropShortExpiryKeys', () => {
     const kept = dropShortExpiryKeys(generated);
     for (const key of EXPIRY_SHORT_KEYS) expect(kept).not.toHaveProperty(key);
     expect(Object.keys(kept)).toHaveLength(Object.keys(generated).length - EXPIRY_SHORT_KEYS.length);
+  });
+});
+
+describe('datesPrintedAs', () => {
+  it('names every date printed as the same text', () => {
+    const values = { '{{Effective Date}}': '06/01/2026', '{{start_date}}': '06/01/2026', '{{service_end_date}}': '06/01/2027' };
+    expect(datesPrintedAs(values, '06/01/2026')).toEqual(['Effective Date', 'Project Start Date']);
+    expect(datesPrintedAs(values, '06/01/2027')).toEqual(['Project Start Date']);
+    expect(datesPrintedAs(values, '01/01/2030')).toEqual([]);
   });
 });
 

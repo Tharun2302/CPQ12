@@ -29,4 +29,34 @@ function mergeEditedTemplateData(stored, incoming) {
   return merged;
 }
 
-module.exports = { DATE_TEMPLATE_KEYS, mergeEditedTemplateData };
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+const DATE_FIELD_NAMES = ['projectStartDate', 'effectiveDate', 'quoteExpiryDate'];
+const MAX_FILE_BYTES = 50 * 1024 * 1024;
+const FILE_SIGNATURES = { pdf: '%PDF-', docx: 'PK' };
+
+// A blank date is allowed (it clears the field); anything else must be a real YYYY-MM-DD day
+function normalizeEditedDates(input) {
+  if (!isPlainObject(input)) return { ok: false, error: 'dates object is required' };
+  const dates = {};
+  for (const name of DATE_FIELD_NAMES) {
+    const value = input[name];
+    if (value === undefined || value === null || value === '') { dates[name] = null; continue; }
+    const parsed = typeof value === 'string' && ISO_DATE.test(value) ? new Date(`${value}T00:00:00Z`) : null;
+    if (!parsed || Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== value) {
+      return { ok: false, error: `${name} must be a real date in YYYY-MM-DD format` };
+    }
+    dates[name] = value;
+  }
+  return { ok: true, dates };
+}
+
+// Returns an error message, or null when the bytes look like the kind of file claimed
+function checkEditedFile(buffer, kind) {
+  if (buffer.length > MAX_FILE_BYTES) return `${kind} file is too large`;
+  if (buffer.subarray(0, FILE_SIGNATURES[kind].length).toString('latin1') !== FILE_SIGNATURES[kind]) {
+    return `${kind} file is not a valid ${kind.toUpperCase()}`;
+  }
+  return null;
+}
+
+module.exports = { DATE_TEMPLATE_KEYS, mergeEditedTemplateData, normalizeEditedDates, checkEditedFile };

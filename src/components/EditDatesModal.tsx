@@ -4,7 +4,7 @@ import { BACKEND_URL } from '../config/api';
 import { authAwareError, getAuthHeaders, hasUsableAuthToken } from '../utils/authUtils';
 import { SUPPRESS_PII } from '../analytics/privacy';
 import {
-  applyDatesToTemplateData, changedDatesNotInFile, dropShortExpiryKeys, keepPrintedDateKeys, mergeEditedValues, printedTemplateValues,
+  applyDatesToTemplateData, changedDatesNotInFile, datesPrintedAs, dropShortExpiryKeys, keepPrintedDateKeys, mergeEditedValues, printedTemplateValues,
   type ContractDates,
 } from '../utils/contractDateValues';
 import { planTextReplacements, replaceTextInDocx, swapText, type TextReplacement } from '../utils/docxTextSwap';
@@ -142,7 +142,12 @@ async function swapDatesInSavedFile(
   if (!swap) return null;
   const { printed, plan } = swap;
   if (!plan.ok) {
-    throw new Error(`The text "${plan.sharedText}" is used for more than one date in this agreement, so it cannot be changed safely. Dates not updated.`);
+    const clashing = datesPrintedAs(printed, plan.sharedText);
+    const names = clashing.length > 1 ? clashing.join(' and ') : 'more than one date';
+    throw new Error(
+      `"${plan.sharedText}" is printed for ${names} in this agreement, so the file cannot tell them apart. ` +
+      'Change those dates to the same new date, or leave one of them as it is. Dates not updated.'
+    );
   }
 
   setProgress('Changing dates in the agreement…');

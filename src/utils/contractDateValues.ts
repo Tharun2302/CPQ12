@@ -47,6 +47,13 @@ export function changedDatesNotInFile(
     .map((f) => f.label);
 }
 
+// Names the dates whose printed text is exactly this, so a refusal can say which ones clash
+export function datesPrintedAs(current: Record<string, string>, text: string): string[] {
+  return DATE_FIELDS
+    .filter((f) => f.keys.some((k) => current[k] === text))
+    .map((f) => f.label);
+}
+
 // Loose match: the renderer fills a tag from any alias of it (Date <- {{date}})
 const tagName = (key: string) => key.replace(/^\{\{|\}\}$/g, '').replace(/[\s_]/g, '').toLowerCase();
 

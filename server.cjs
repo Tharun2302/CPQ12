@@ -199,7 +199,7 @@ const {
 } = require('./esign-progress-utils.cjs');
 
 const { loadEsignAccessLinks, filterEsignDocsForCaller } = require('./esign-list-access.cjs');
-const { mergeEditedTemplateData } = require('./edit-dates-template-data.cjs');
+const { mergeEditedTemplateData, normalizeEditedDates, checkEditedFile } = require('./edit-dates-template-data.cjs');
 const { recipientsForCaller, callerMaySeeRecipientTokens } = require('./esign-recipient-access.cjs');
 
 const {
@@ -9621,6 +9621,13 @@ app.patch('/api/documents/:id/dates', async (req, res) => {
   try {
     if (!db) return res.status(503).json({ success: false, error: 'Database not available' });
 
+    // This route can replace the agreement file, so the caller comes from the verified JWT —
+    // an actorEmail in the body could name the requester and hand anyone that right.
+    // Checked before the lookup so a missing id and a forbidden one look the same to a logged-out caller.
+    const actor = await getAuthenticatedUser(req, res);
+    if (!actor) return; // 401 already sent
+    const actorEmail = String(actor.email || '').trim().toLowerCase();
+
     const doc = await db.collection('documents').findOne({ id: req.params.id });
     if (!doc) return res.status(404).json({ success: false, error: 'Document not found' });
 
@@ -9634,26 +9641,17 @@ app.patch('/api/documents/:id/dates', async (req, res) => {
       templateData: editedTemplateData,
     } = req.body || {};
 
-    if (!newDates || typeof newDates !== 'object') {
-      return res.status(400).json({ success: false, error: 'dates object is required' });
+    const datesCheck = normalizeEditedDates(newDates);
+    if (!datesCheck.ok) {
+      return res.status(400).json({ success: false, error: datesCheck.error });
     }
-
-    // This route can replace the agreement file, so the caller comes from the verified JWT —
-    // an actorEmail in the body could name the requester and hand anyone that right.
-    const actor = await getAuthenticatedUser(req, res);
-    if (!actor) return; // 401 already sent
-    const actorEmail = String(actor.email || '').trim().toLowerCase();
 
     // Authorization: only the document creator OR an approval admin can edit dates.
     if (!(await actorCanEditSourceDocumentDates(doc, actorEmail))) {
       return res.status(403).json({ success: false, error: 'Only the document creator or an approval admin can edit dates' });
     }
 
-    const normalizedNewDates = {
-      projectStartDate: newDates.projectStartDate || null,
-      effectiveDate: newDates.effectiveDate || null,
-      quoteExpiryDate: newDates.quoteExpiryDate || null,
-    };
+    const normalizedNewDates = datesCheck.dates;
 
     const mergedTemplateData = mergeEditedTemplateData(doc.templateData, editedTemplateData);
     const historyEntry = {
@@ -9676,6 +9674,8 @@ app.patch('/api/documents/:id/dates', async (req, res) => {
       } catch (decodeErr) {
         return res.status(400).json({ success: false, error: 'Invalid pdfFileData base64' });
       }
+      const pdfProblem = checkEditedFile(newPdfBuffer, 'pdf');
+      if (pdfProblem) return res.status(400).json({ success: false, error: pdfProblem });
     }
 
     let newDocxBuffer = null;
@@ -9686,6 +9686,8 @@ app.patch('/api/documents/:id/dates', async (req, res) => {
       } catch (decodeErr) {
         console.warn('PATCH documents dates: ignored invalid docxFileData base64', decodeErr?.message);
       }
+      const docxProblem = newDocxBuffer && checkEditedFile(newDocxBuffer, 'docx');
+      if (docxProblem) return res.status(400).json({ success: false, error: docxProblem });
     }
 
     const docUpdate = {
@@ -9884,6 +9886,12 @@ app.patch('/api/esign/documents/:id/dates', async (req, res) => {
       return res.status(400).json({ success: false, error: 'Invalid document ID' });
     }
 
+    // This route can replace the agreement file, so the caller comes from the verified JWT.
+    // Checked before the lookup so a missing id and a forbidden one look the same to a logged-out caller.
+    const actor = await getAuthenticatedUser(req, res);
+    if (!actor) return; // 401 already sent
+    const actorEmail = String(actor.email || '').trim().toLowerCase();
+
     const doc = await db.collection('esign_documents').findOne({ _id: docId });
     if (!doc) return res.status(404).json({ success: false, error: 'Document not found' });
 
@@ -9897,25 +9905,17 @@ app.patch('/api/esign/documents/:id/dates', async (req, res) => {
       templateData: editedTemplateData,
     } = req.body || {};
 
-    if (!newDates || typeof newDates !== 'object') {
-      return res.status(400).json({ success: false, error: 'dates object is required' });
+    const datesCheck = normalizeEditedDates(newDates);
+    if (!datesCheck.ok) {
+      return res.status(400).json({ success: false, error: datesCheck.error });
     }
-
-    // This route can replace the agreement file, so the caller comes from the verified JWT.
-    const actor = await getAuthenticatedUser(req, res);
-    if (!actor) return; // 401 already sent
-    const actorEmail = String(actor.email || '').trim().toLowerCase();
 
     // Authorization: only the document creator OR an approval admin can edit dates.
     if (!(await actorCanEditEsignDates(doc, actorEmail))) {
       return res.status(403).json({ success: false, error: 'Only the document creator or an approval admin can edit dates' });
     }
 
-    const normalizedNewDates = {
-      projectStartDate: newDates.projectStartDate || null,
-      effectiveDate: newDates.effectiveDate || null,
-      quoteExpiryDate: newDates.quoteExpiryDate || null,
-    };
+    const normalizedNewDates = datesCheck.dates;
 
     // Same order as edit-context: the source agreement's values (it holds the Word file), else the e-sign copy's
     let storedTemplateData = doc.templateData || null;
@@ -9949,6 +9949,16 @@ app.patch('/api/esign/documents/:id/dates', async (req, res) => {
         }
       } catch (decodeErr) {
         return res.status(400).json({ success: false, error: 'Invalid pdfFileData base64' });
+      }
+      const pdfProblem = checkEditedFile(newPdfBuffer, 'pdf');
+      if (pdfProblem) return res.status(400).json({ success: false, error: pdfProblem });
+    }
+
+    if (docxFileData) {
+      const docxBytes = typeof docxFileData === 'string' ? Buffer.from(docxFileData, 'base64') : null;
+      const docxProblem = docxBytes && docxBytes.length > 0 ? checkEditedFile(docxBytes, 'docx') : null;
+      if (docxProblem || !docxBytes) {
+        return res.status(400).json({ success: false, error: docxProblem || 'Invalid docxFileData' });
       }
     }
 
