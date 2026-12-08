@@ -5692,6 +5692,90 @@ app.get('/api/onlyoffice/file/:sessionId', (req, res) => {
   res.send(s.origDocx);
 });
 
+const { createPdfToDocxConverter, MAX_CONCURRENT: PDF_TO_DOCX_MAX_CONCURRENT } = require('./server/pdfToDocxConverter.cjs');
+const pdfToDocxConverter = createPdfToDocxConverter({
+  axios,
+  jwt,
+  callbackBaseUrl: BACKEND_CALLBACK_URL,
+  internalUrl: ONLYOFFICE_INTERNAL_URL,
+  publicUrl: ONLYOFFICE_PUBLIC_URL,
+  jwtSecret: ONLYOFFICE_JWT_SECRET,
+  logger,
+});
+// Kept small because the PDF and its Word copy are stored together in one 16 MB MongoDB document
+const PDF_TO_DOCX_MAX_BYTES = 8 * 1024 * 1024;
+const PDF_TO_DOCX_MAX_MB = PDF_TO_DOCX_MAX_BYTES / (1024 * 1024);
+// Users whose upload is arriving or converting; counted before the body is buffered so memory stays bounded
+const pdfToDocxInFlight = new Set();
+const pdfToDocxUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: PDF_TO_DOCX_MAX_BYTES, files: 1 },
+});
+
+// OnlyOffice fetches the PDF being converted from here. The token is unguessable and only
+// valid while the conversion runs; it may be read more than once because OnlyOffice can retry.
+app.get('/api/onlyoffice/convert-source/:token', (req, res) => {
+  const pdf = pdfToDocxConverter.getSource(req.params.token);
+  if (!pdf) return res.status(404).send('Not found');
+  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader('Cache-Control', 'no-store');
+  res.send(pdf);
+});
+
+// Per signed-in user, so one account cannot hold every conversion slot
+const pdfToDocxLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 5,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => {
+    const decoded = decodeLoginToken(readBearerToken(req));
+    return decoded && decoded.userId ? `user:${decoded.userId}` : `ip:${rateLimit.ipKeyGenerator(req.ip || '')}`;
+  },
+  message: { success: false, error: 'Too many uploads. Try again in a minute.' },
+});
+
+// Turns an uploaded PDF into an editable Word file (tables, shading and layout kept) so Redline works on it.
+app.post(
+  '/api/documents/pdf-to-docx',
+  pdfToDocxLimiter,
+  async (req, res, next) => {
+    const actor = await getAuthenticatedUser(req, res);
+    if (!actor) return;
+    const userKey = String(actor.id);
+    if (pdfToDocxInFlight.has(userKey)) {
+      return res.status(429).json({ success: false, error: 'You already have an upload converting. Wait for it to finish, then try again.' });
+    }
+    if (pdfToDocxInFlight.size >= PDF_TO_DOCX_MAX_CONCURRENT || pdfToDocxConverter.isBusy()) {
+      return res.status(429).json({ success: false, error: 'Busy. Please try again in a moment.' });
+    }
+    pdfToDocxInFlight.add(userKey);
+    // 'close' fires on success, failure and a dropped connection alike
+    res.once('close', () => pdfToDocxInFlight.delete(userKey));
+    next();
+  },
+  (req, res, next) => {
+    pdfToDocxUpload.single('file')(req, res, (err) => {
+      if (!err) return next();
+      const tooBig = err.code === 'LIMIT_FILE_SIZE';
+      res.status(tooBig ? 413 : 400).json({ success: false, error: tooBig ? `This PDF is larger than ${PDF_TO_DOCX_MAX_MB} MB.` : 'Invalid upload.' });
+    });
+  },
+  async (req, res) => {
+    if (!req.file || !req.file.buffer || req.file.buffer.length === 0) {
+      return res.status(400).json({ success: false, error: 'No PDF file provided' });
+    }
+    try {
+      const docx = await pdfToDocxConverter.convert(req.file.buffer);
+      res.json({ success: true, docxBase64: docx.toString('base64') });
+    } catch (e) {
+      if (e && e.code === 'NOT_PDF') return res.status(400).json({ success: false, error: 'The file is not a PDF.' });
+      if (e && e.code === 'BUSY') return res.status(429).json({ success: false, error: 'Busy. Please try again in a moment.' });
+      res.status(502).json({ success: false, error: 'Could not convert this PDF to Word.' });
+    }
+  }
+);
+
 // OnlyOffice server POSTs save events here.
 // Status codes per OnlyOffice docs:
 //   0 = no document with the key (error)

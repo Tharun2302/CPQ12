@@ -203,6 +203,22 @@ class DocumentServiceMongoDB {
     }
   }
 
+  /** Asks the server to turn a PDF into an editable Word file; returns it as base64. */
+  async convertPdfToDocx(file: File): Promise<string> {
+    const form = new FormData();
+    form.append('file', file);
+    const response = await fetch(`${this.apiUrl}/pdf-to-docx`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: form,
+    });
+    const data = await response.json().catch(() => null);
+    if (!response.ok || !data?.success || !data.docxBase64) {
+      throw Object.assign(new Error(data?.error || `HTTP error! status: ${response.status}`), { status: response.status });
+    }
+    return data.docxBase64;
+  }
+
   /** Admin-only: how many approvals and e-sign agreements still point at this document. */
   async getDocumentLinks(id: string): Promise<DocumentLinks> {
     const response = await fetch(`${this.apiUrl}/${encodeURIComponent(id)}/links`, { headers: getAuthHeaders() });

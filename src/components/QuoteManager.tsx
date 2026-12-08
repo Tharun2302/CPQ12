@@ -22,7 +22,8 @@ import {
   Palette,
   FileDown,
   Search,
-  Edit
+  Edit,
+  Upload
 } from 'lucide-react';
 import jsPDF from 'jspdf';
 import html2canvas from 'html2canvas';
@@ -39,6 +40,7 @@ import { convertPdfToWord, downloadWordFile } from '../utils/pdfToWordConverter'
 import { SUPPRESS_PII } from '../analytics/privacy';
 import { getQuoteTotals } from '../utils/discount';
 import DeleteDocumentDialog, { type DocumentLinksState } from './DeleteDocumentDialog';
+import UploadDocumentDialog from './UploadDocumentDialog';
 
 
 interface QuoteManagerProps {
@@ -116,6 +118,7 @@ const QuoteManager: React.FC<QuoteManagerProps> = ({
   const [docDeleteLinks, setDocDeleteLinks] = useState<DocumentLinksState>('loading');
   const [isDeletingDoc, setIsDeletingDoc] = useState(false);
   const [docDeleteError, setDocDeleteError] = useState<string | null>(null);
+  const [showUploadDialog, setShowUploadDialog] = useState(false);
   const pendingDeleteIdRef = useRef<string | null>(null);
   // The server sends scope 'all' only to document admins, the only people allowed to delete
   const canDeleteDocuments = documentListScope === 'all';
@@ -212,6 +215,15 @@ const QuoteManager: React.FC<QuoteManagerProps> = ({
     }
   };
   
+  const handleUploadDocument = async (payload: Omit<SavedDocument, 'id'>) => {
+    await documentServiceMongoDB.saveDocument(payload);
+    setShowUploadDialog(false);
+    await loadSavedDocuments();
+    if (!payload.docxFileData) {
+      alert('Uploaded as PDF only. A Word copy could not be made, so Redline and Word download will not work for it. Ask a document admin to delete it, then upload the PDF again to retry.');
+    }
+  };
+
   const openDeleteDocument = (doc: SavedDocument) => {
     setDocPendingDelete(doc);
     setDocDeleteError(null);
@@ -1540,6 +1552,14 @@ ZENOP Pro Solutions Team`;
             )}
           </div>
           <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
+            <button
+              type="button"
+              onClick={() => setShowUploadDialog(true)}
+              className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors text-sm font-medium flex items-center justify-center gap-2 shadow-sm"
+            >
+              <Upload className="w-4 h-4" />
+              <span>Upload PDF</span>
+            </button>
             <div className="flex flex-col gap-1">
               <label htmlFor="deal-doc-search" className="text-xs font-medium text-gray-600">
                 Search documents
@@ -1727,6 +1747,14 @@ ZENOP Pro Solutions Team`;
           </div>
         )}
       </div>
+
+      {showUploadDialog && (
+        <UploadDocumentDialog
+          onCancel={() => setShowUploadDialog(false)}
+          onSave={handleUploadDocument}
+          toBase64={(blob) => documentServiceMongoDB.blobToBase64(blob)}
+        />
+      )}
 
       {docPendingDelete && (
         <DeleteDocumentDialog
