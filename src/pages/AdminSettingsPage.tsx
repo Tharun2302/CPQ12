@@ -33,6 +33,11 @@ function AdminSettingsPage() {
             description="Can see every document on the Documents page; others see only their own."
           />
           <AdminEmailListSettings
+            kind="technical-approvers"
+            title="Technical Approvers"
+            description="Can approve or reject the Technical step after signing in with their CloudFuze Microsoft account. Use the exact email Microsoft shows when they sign in."
+          />
+          <AdminEmailListSettings
             kind="technical-overdue-alert"
             title="Technical 24-Hour Alert"
             description="Gets one email when a deal waits at the Technical Team for more than 24 hours (Monday to Friday only)."

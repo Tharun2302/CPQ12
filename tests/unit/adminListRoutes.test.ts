@@ -16,7 +16,7 @@ function routeSource(method: string, routePath: string): string {
 }
 
 const ROUTES: Array<[string, string]> = [];
-for (const kind of ['exhibit-admins', 'document-admins', 'technical-overdue-alert']) {
+for (const kind of ['exhibit-admins', 'document-admins', 'technical-overdue-alert', 'technical-approvers']) {
   ROUTES.push(['get', `/api/settings/${kind}`], ['post', `/api/settings/${kind}`], ['delete', `/api/settings/${kind}/:email`]);
 }
 
@@ -24,6 +24,7 @@ const WRITE_LIMITERS: Record<string, string> = {
   'exhibit-admins': 'exhibitAdminsLimiter',
   'document-admins': 'documentAdminsLimiter',
   'technical-overdue-alert': 'techOverdueAlertLimiter',
+  'technical-approvers': 'technicalApproversLimiter',
 };
 
 describe.each(ROUTES)('%s %s', (method, routePath) => {
@@ -192,6 +193,32 @@ describe('admin-list route behaviour', () => {
     expect(removed.body.data.emails).toEqual([]);
   });
 
+  it('Technical approvers: only approval admins manage the list, stored apart from the other lists', async () => {
+    const { call, writes, settings, logs } = setup();
+    const refused = await call('post /api/settings/technical-approvers', 'aaa.user.ccc', { body: { email: 'ravic@cloudfuze.com' } });
+    expect(refused.statusCode).toBe(403);
+    expect(refused.body).toEqual({ success: false, error: 'Only approval admins can manage Technical approvers' });
+    expect((await call('get /api/settings/technical-approvers', 'aaa.exhibit.ccc')).statusCode).toBe(403);
+    expect(writes).toEqual([]);
+
+    const added = await call('post /api/settings/technical-approvers', 'aaa.admin.ccc', { body: { email: ' RaviC@CloudFuze.com ' } });
+    expect(added.statusCode).toBe(200);
+    expect(added.body).toMatchObject({ success: true, data: { emails: ['ravic@cloudfuze.com'], updatedBy: 'admin@test.example' } });
+    expect(settings.technical_approvers.emails).toEqual(['ravic@cloudfuze.com']);
+    expect(settings.exhibit_admins).toBeUndefined();
+    expect(logs[0][1]).toMatchObject({ list: 'technical_approvers', action: 'add', target: 'ravic@cloudfuze.com' });
+
+    const second = await call('post /api/settings/technical-approvers', 'aaa.admin.ccc', { body: { email: 'other@test.example' } });
+    expect(second.body.data.emails).toEqual(['ravic@cloudfuze.com', 'other@test.example']);
+
+    const bad = await call('post /api/settings/technical-approvers', 'aaa.admin.ccc', { body: { email: { $ne: '' } } });
+    expect(bad.statusCode).toBe(400);
+    expect(bad.body).toMatchObject({ code: 'INVALID_EMAIL' });
+
+    const removed = await call('delete /api/settings/technical-approvers/:email', 'aaa.admin.ccc', { params: { email: 'RAVIC@cloudfuze.com' } });
+    expect(removed.body.data.emails).toEqual(['other@test.example']);
+  });
+
   it('an exhibit admin who is not an approval admin cannot manage the exhibit-admin list (403)', async () => {
     const { call, writes } = setup();
     const res = await call('post /api/settings/exhibit-admins', 'aaa.exhibit.ccc', { body: { email: 'x@y.com' } });
@@ -231,6 +258,32 @@ describe('admin-list route behaviour', () => {
   });
 });
 
+describe('Technical sign-in allow-list', () => {
+  const start = serverSrc.indexOf('async function loadTechnicalAllowList');
+  const fnSrc = serverSrc.slice(start, serverSrc.indexOf('let technicalTenantWarningLogged', start));
+
+  function load(db: unknown, snapshot: () => Promise<{ emails: string[] }>) {
+    const logger = { error: () => {} };
+    return new Function('db', 'logger', 'TECHNICAL_APPROVERS', `${fnSrc}\nreturn loadTechnicalAllowList();`)(db, logger, { snapshot });
+  }
+
+  const dbWith = (doc: unknown) => ({ collection: () => ({ findOne: async () => doc }) });
+
+  it('merges the Admin Settings list with the older technicalEmails field', async () => {
+    const list = await load(dbWith({ technicalEmails: ['old@x.com'] }), async () => ({ emails: ['ravic@cloudfuze.com'] }));
+    expect(list).toEqual(['ravic@cloudfuze.com', 'old@x.com']);
+  });
+
+  it('works when the older field is missing', async () => {
+    expect(await load(dbWith(null), async () => ({ emails: ['ravic@cloudfuze.com'] }))).toEqual(['ravic@cloudfuze.com']);
+  });
+
+  it('fails closed with an empty list when the database errors', async () => {
+    expect(await load(dbWith(null), async () => { throw new Error('down'); })).toEqual([]);
+    expect(await load(null, async () => ({ emails: ['a@x.com'] }))).toEqual([]);
+  });
+});
+
 describe('admin-list write limiters', () => {
   const src = serverSrc.slice(
     serverSrc.indexOf('function createAdminListWriteLimiter'),
@@ -243,6 +296,7 @@ describe('admin-list write limiters', () => {
     expect(src).toContain('return `${listName}:${who}`;');
     expect(src).toContain("createAdminListWriteLimiter('exhibit_admins')");
     expect(src).toContain("createAdminListWriteLimiter('document_admins')");
+    expect(src).toContain("createAdminListWriteLimiter('technical_approvers')");
   });
 });
 

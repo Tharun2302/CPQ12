@@ -3367,6 +3367,9 @@ async function hasDocumentAdminAccess(user) {
 // The one person emailed when a deal waits at Technical over 24 weekday hours; set on Admin Settings only.
 const TECH_OVERDUE_ALERT_RECIPIENTS = createAdminEmailList({ settingsId: 'technical_overdue_alert_recipients', maxSize: 1 });
 
+// Who may approve the Technical step after a verified Microsoft sign-in; set on Admin Settings.
+const TECHNICAL_APPROVERS = createAdminEmailList({ settingsId: 'technical_approvers', envVar: 'TECH_APPROVER_EMAILS' });
+
 // Grants are rare; this only blunts scripted abuse of an admin token. One limiter per list, keyed by
 // login session (else IP), and refused or invalid requests don't use up the allowance.
 function createAdminListWriteLimiter(listName) {
@@ -3387,6 +3390,7 @@ function createAdminListWriteLimiter(listName) {
 const exhibitAdminsLimiter = createAdminListWriteLimiter('exhibit_admins');
 const documentAdminsLimiter = createAdminListWriteLimiter('document_admins');
 const techOverdueAlertLimiter = createAdminListWriteLimiter('technical_overdue_alert_recipients');
+const technicalApproversLimiter = createAdminListWriteLimiter('technical_approvers');
 
 // Reads are cheap but each one checks admin status; looser than the write limiter.
 const adminListReadLimiter = rateLimit({
@@ -3400,6 +3404,7 @@ const adminListReadLimiter = rateLimit({
 const EXHIBIT_ADMINS_FORBIDDEN = 'Only approval admins can manage exhibit admins';
 const DOCUMENT_ADMINS_FORBIDDEN = 'Only approval admins can manage document admins';
 const TECH_OVERDUE_ALERT_FORBIDDEN = 'Only approval admins can change the Technical 24-hour alert';
+const TECHNICAL_APPROVERS_FORBIDDEN = 'Only approval admins can manage Technical approvers';
 
 async function sendAdminListSnapshot(res, list) {
   res.set('Cache-Control', 'no-store');
@@ -3528,6 +3533,41 @@ app.delete('/api/settings/technical-overdue-alert/:email', techOverdueAlertLimit
     sendAdminListResult(res, TECH_OVERDUE_ALERT_RECIPIENTS, result, 'remove', authUser);
   } catch (e) {
     sendAdminListError(res, TECH_OVERDUE_ALERT_RECIPIENTS, e);
+  }
+});
+
+app.get('/api/settings/technical-approvers', adminListReadLimiter, async (req, res) => {
+  try {
+    if (!db) return res.status(503).json({ success: false, error: 'Database not available' });
+    const authUser = await getApprovalAdminUser(req, res, TECHNICAL_APPROVERS_FORBIDDEN);
+    if (!authUser) return;
+    await sendAdminListSnapshot(res, TECHNICAL_APPROVERS);
+  } catch (e) {
+    sendAdminListError(res, TECHNICAL_APPROVERS, e);
+  }
+});
+
+app.post('/api/settings/technical-approvers', technicalApproversLimiter, async (req, res) => {
+  try {
+    if (!db) return res.status(503).json({ success: false, error: 'Database not available' });
+    const authUser = await getApprovalAdminUser(req, res, TECHNICAL_APPROVERS_FORBIDDEN);
+    if (!authUser) return;
+    const result = await TECHNICAL_APPROVERS.add(db, req.body?.email, authUser.email);
+    sendAdminListResult(res, TECHNICAL_APPROVERS, result, 'add', authUser);
+  } catch (e) {
+    sendAdminListError(res, TECHNICAL_APPROVERS, e);
+  }
+});
+
+app.delete('/api/settings/technical-approvers/:email', technicalApproversLimiter, async (req, res) => {
+  try {
+    if (!db) return res.status(503).json({ success: false, error: 'Database not available' });
+    const authUser = await getApprovalAdminUser(req, res, TECHNICAL_APPROVERS_FORBIDDEN);
+    if (!authUser) return;
+    const result = await TECHNICAL_APPROVERS.remove(db, req.params.email, authUser.email);
+    sendAdminListResult(res, TECHNICAL_APPROVERS, result, 'remove', authUser);
+  } catch (e) {
+    sendAdminListError(res, TECHNICAL_APPROVERS, e);
   }
 });
 
@@ -12179,7 +12219,10 @@ async function loadTechnicalAllowList() {
   try {
     if (!db) return [];
     const settings = await db.collection('team_approval_settings').findOne({ _id: 'main' }, { projection: { technicalEmails: 1 } });
-    return Array.isArray(settings?.technicalEmails) ? settings.technicalEmails : [];
+    // The older technicalEmails field stays honoured so nobody already allowed loses access.
+    const legacy = Array.isArray(settings?.technicalEmails) ? settings.technicalEmails : [];
+    const managed = (await TECHNICAL_APPROVERS.snapshot(db)).emails;
+    return [...managed, ...legacy];
   } catch (error) {
     logger.error('Technical allow-list unavailable', { source: 'technical-approver', error: error.message });
     return [];

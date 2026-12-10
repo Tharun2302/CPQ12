@@ -1,7 +1,11 @@
 import { BACKEND_URL } from '../config/api';
 import { authAwareError, getAuthHeaders } from '../utils/authUtils';
 
-export type AdminEmailListKind = 'exhibit-admins' | 'document-admins' | 'technical-overdue-alert';
+export type AdminEmailListKind =
+  | 'exhibit-admins'
+  | 'document-admins'
+  | 'technical-overdue-alert'
+  | 'technical-approvers';
 
 export interface AdminEmailList {
   emails: string[];
